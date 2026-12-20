@@ -13,8 +13,7 @@ class DriveGuardProcessor:
 
     def __init__(self):
 
-        model_path = "models/face_landmarker.task"
-
+        model_path = "Models/face_landmarker.task"
         base_options = python.BaseOptions(
             model_asset_path=model_path
         )

@@ -551,6 +551,8 @@ class DriveGuardVideoProcessor(VideoProcessorBase):
             browser_alert_reasons.append("Driver is drowsy")
         if status == "CRITICAL":
             browser_alert_reasons.append("Critical driver fatigue")
+        if yawn_alert:
+            browser_alert_reasons.append("3 yawns detected within 60 seconds")
         if not face_detected:
             browser_alert_reasons.append("Driver face not detected")
 

@@ -12,11 +12,6 @@ import pandas as pd
 import cv2
 import av
 
-try:
-    import winsound
-except ImportError:
-    winsound = None
-
 from streamlit_webrtc import webrtc_streamer, VideoProcessorBase
 
 from driveguard_processor import DriveGuardProcessor
@@ -363,33 +358,13 @@ hr {
 # ==================================================
 
 def play_manual_sound_test():
-
-    if winsound is None:
-        st.error("Sound playback is available only on Windows.")
-        return
-
-    if not os.path.exists(ALERT_SOUND_FILE):
-        st.error("alert.wav was not found.")
-        return
-
-    try:
-        winsound.PlaySound(
-            ALERT_SOUND_FILE,
-            winsound.SND_FILENAME | winsound.SND_ASYNC
-        )
-        st.success("Alert sound test started.")
-
-    except Exception as error:
-        st.error(f"Could not play alert sound: {error}")
+    """Request a browser-side sound test (never play audio on the server)."""
+    st.session_state["dg_manual_sound_test"] = True
 
 
 def stop_manual_sound():
-
-    if winsound is not None:
-        try:
-            winsound.PlaySound(None, winsound.SND_PURGE)
-        except Exception:
-            pass
+    """Hide the browser audio player on the next Streamlit rerun."""
+    st.session_state["dg_manual_sound_test"] = False
 
 
 # ==================================================
@@ -409,8 +384,10 @@ class DriveGuardVideoProcessor(VideoProcessorBase):
         self.current_incident_id = None
         self.incident_lock = threading.Lock()
 
-        self.sound_active = False
-        self.sound_lock = threading.Lock()
+        # Shared read-only status consumed by the Streamlit UI thread.
+        # Audio is played in the user's browser, never on the Linux server.
+        self.alert_active = False
+        self.alert_reason = ""
 
         self.last_status = "NO FACE"
         self.no_face_start_time = None
@@ -418,45 +395,6 @@ class DriveGuardVideoProcessor(VideoProcessorBase):
         self.yawn_times = deque()
         self.was_yawning = False
         self.last_yawn_event_time = 0.0
-
-    def start_alert_sound(self):
-
-        if winsound is None or not os.path.exists(ALERT_SOUND_FILE):
-            return
-
-        with self.sound_lock:
-
-            if self.sound_active:
-                return
-
-            try:
-                winsound.PlaySound(
-                    ALERT_SOUND_FILE,
-                    winsound.SND_FILENAME |
-                    winsound.SND_ASYNC |
-                    winsound.SND_LOOP
-                )
-                self.sound_active = True
-
-            except Exception as error:
-                print(f"Could not start alert sound: {error}")
-
-    def stop_alert_sound(self):
-
-        with self.sound_lock:
-
-            if not self.sound_active:
-                return
-
-            try:
-                if winsound is not None:
-                    winsound.PlaySound(None, winsound.SND_PURGE)
-
-            except Exception as error:
-                print(f"Could not stop alert sound: {error}")
-
-            finally:
-                self.sound_active = False
 
     def _send_incident_notifications(self, incident_id, trip_id):
 
@@ -604,6 +542,19 @@ class DriveGuardVideoProcessor(VideoProcessorBase):
             eyes_closed_alert or yawn_alert or no_face_alert
         )
 
+        # "All" alert mode: browser sound for DROWSY, CRITICAL, and
+        # NO FACE states. NO FACE alerts immediately in this mode.
+        browser_alert_reasons = []
+        if status == "DROWSY":
+            browser_alert_reasons.append("Driver is drowsy")
+        if status == "CRITICAL":
+            browser_alert_reasons.append("Critical driver fatigue")
+        if not face_detected:
+            browser_alert_reasons.append("Driver face not detected")
+
+        self.alert_active = bool(browser_alert_reasons)
+        self.alert_reason = "; ".join(browser_alert_reasons)
+
         if any_critical_alert:
 
             reasons = []
@@ -625,11 +576,8 @@ class DriveGuardVideoProcessor(VideoProcessorBase):
                 incident_message, ear, perclos, closure
             )
 
-            self.start_alert_sound()
 
         else:
-
-            self.stop_alert_sound()
             self._resolve_incident()
 
         self.last_status = status
@@ -705,7 +653,8 @@ class DriveGuardVideoProcessor(VideoProcessorBase):
 
     def stop(self):
 
-        self.stop_alert_sound()
+        self.alert_active = False
+        self.alert_reason = ""
         self._resolve_incident()
 
         try:
@@ -716,7 +665,7 @@ class DriveGuardVideoProcessor(VideoProcessorBase):
     def __del__(self):
 
         try:
-            self.stop_alert_sound()
+            self.alert_active = False
             self.processor.close()
         except Exception:
             pass
@@ -1589,34 +1538,30 @@ elif page == "Driver Monitoring":
 
             st.divider()
 
-            # Sound controls
-            st.markdown("### 🔊 Alert Sound Test")
-
+            # Browser-side sound controls. Click Enable once to satisfy
+            # browser autoplay permissions before starting monitoring.
+            st.markdown("### 🔊 Browser Alert Sound")
             sound_col1, sound_col2 = st.columns(2)
 
+            if "dg_sound_enabled" not in st.session_state:
+                st.session_state["dg_sound_enabled"] = False
+            if "dg_manual_sound_test" not in st.session_state:
+                st.session_state["dg_manual_sound_test"] = False
+
             with sound_col1:
-                if st.button(
-                    "▶ Test Alert Sound",
-                    use_container_width=True
-                ):
-                    play_manual_sound_test()
-                    st.success("Alert sound test started.")
+                if st.button("🔊 Enable Sound Alerts", use_container_width=True):
+                    st.session_state["dg_sound_enabled"] = True
+                    st.session_state["dg_manual_sound_test"] = True
 
             with sound_col2:
-                if st.button(
-                    "⏹ Stop Alert Sound",
-                    use_container_width=True
-                ):
-                    stop_manual_sound()
-                    st.info("Alert sound stopped.")
+                if st.button("🔇 Disable / Stop Sound", use_container_width=True):
+                    st.session_state["dg_sound_enabled"] = False
+                    st.session_state["dg_manual_sound_test"] = False
 
-            if os.path.exists(ALERT_SOUND_FILE):
-                st.caption("🟢 alert.wav file found.")
+            if os.path.isfile(ALERT_SOUND_FILE):
+                st.caption("🟢 alert.wav file found. Sound will play in this browser.")
             else:
-                st.warning(
-                    "alert.wav was not found. "
-                    "The application may use the default sound."
-                )
+                st.error("alert.wav is missing from the app's root folder.")
 
             st.divider()
 
@@ -1628,7 +1573,11 @@ elif page == "Driver Monitoring":
                 "Keep your face clearly visible to the camera."
             )
 
-            webrtc_streamer(
+            # Poll the WebRTC processor so Streamlit can reflect alert state
+            # in the browser UI. This does not restart the camera component.
+            st_autorefresh(interval=1000, key="driveguard-alert-state-poll")
+
+            webrtc_ctx = webrtc_streamer(
                 key="driveguard-main-dashboard-camera",
                 video_processor_factory=lambda: DriveGuardVideoProcessor(
                     selected_trip_id
@@ -1647,6 +1596,38 @@ elif page == "Driver Monitoring":
                     "audio": False
                 },
             )
+
+            # Read the latest alert flag produced by the WebRTC worker.
+            video_processor = getattr(webrtc_ctx, "video_processor", None)
+            browser_alert_active = bool(
+                getattr(video_processor, "alert_active", False)
+            )
+            browser_alert_reason = getattr(
+                video_processor, "alert_reason", ""
+            )
+
+            if browser_alert_active:
+                st.error("🚨 DRIVER WARNING: " + (browser_alert_reason or "Check driver status"))
+            else:
+                st.success("Driver status is normal. No active warning.")
+
+            if st.session_state.get("dg_sound_enabled", False) and os.path.isfile(ALERT_SOUND_FILE):
+                if browser_alert_active or st.session_state.get("dg_manual_sound_test", False):
+                    with open(ALERT_SOUND_FILE, "rb") as sound_file:
+                        st.audio(
+                            sound_file.read(),
+                            format="audio/wav",
+                            loop=browser_alert_active,
+                            autoplay=True,
+                        )
+                else:
+                    st.caption("Sound alerts are enabled and waiting for a warning.")
+            elif not st.session_state.get("dg_sound_enabled", False):
+                st.info("Click **Enable Sound Alerts** before monitoring. Your browser may also require you to press Play once.")
+
+            # Clear one-shot test after the test player has been rendered.
+            if st.session_state.get("dg_manual_sound_test", False) and not browser_alert_active:
+                st.session_state["dg_manual_sound_test"] = False
 
             st.caption(
                 "Monitoring checks for prolonged eye closure, repeated "

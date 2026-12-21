@@ -1,5 +1,6 @@
 
 import os
+import base64
 import threading
 import time
 import uuid
@@ -7,6 +8,7 @@ from collections import deque
 from datetime import datetime
 
 import streamlit as st
+import streamlit.components.v1 as components
 from streamlit_autorefresh import st_autorefresh
 import pandas as pd
 import cv2
@@ -1538,43 +1540,14 @@ elif page == "Driver Monitoring":
 
             st.divider()
 
-            # Browser-side sound controls. Click Enable once to satisfy
-            # browser autoplay permissions before starting monitoring.
-            st.markdown("### 🔊 Browser Alert Sound")
-            sound_col1, sound_col2 = st.columns(2)
-
-            if "dg_sound_enabled" not in st.session_state:
-                st.session_state["dg_sound_enabled"] = False
-            if "dg_manual_sound_test" not in st.session_state:
-                st.session_state["dg_manual_sound_test"] = False
-
-            with sound_col1:
-                if st.button("🔊 Enable Sound Alerts", use_container_width=True):
-                    st.session_state["dg_sound_enabled"] = True
-                    st.session_state["dg_manual_sound_test"] = True
-
-            with sound_col2:
-                if st.button("🔇 Disable / Stop Sound", use_container_width=True):
-                    st.session_state["dg_sound_enabled"] = False
-                    st.session_state["dg_manual_sound_test"] = False
-
-            if os.path.isfile(ALERT_SOUND_FILE):
-                st.caption("🟢 alert.wav file found. Sound will play in this browser.")
-            else:
-                st.error("alert.wav is missing from the app's root folder.")
-
-            st.divider()
-
             # Webcam monitoring
             st.markdown("### 📹 Live Driver Camera")
-
             st.info(
                 "Allow camera permission in your browser when prompted. "
                 "Keep your face clearly visible to the camera."
             )
 
-            # Poll the WebRTC processor so Streamlit can reflect alert state
-            # in the browser UI. This does not restart the camera component.
+            # Refresh the displayed WebRTC status without changing detection logic.
             st_autorefresh(interval=3000, key="driveguard-alert-state-poll")
 
             webrtc_ctx = webrtc_streamer(
@@ -1584,17 +1557,10 @@ elif page == "Driver Monitoring":
                 ),
                 rtc_configuration={
                     "iceServers": [
-                        {
-                            "urls": [
-                                "stun:stun.l.google.com:19302"
-                            ]
-                        }
+                        {"urls": ["stun:stun.l.google.com:19302"]}
                     ]
                 },
-                media_stream_constraints={
-                    "video": True,
-                    "audio": False
-                },
+                media_stream_constraints={"video": True, "audio": False},
             )
 
             # Read the latest alert flag produced by the WebRTC worker.
@@ -1611,23 +1577,117 @@ elif page == "Driver Monitoring":
             else:
                 st.success("Driver status is normal. No active warning.")
 
-            if st.session_state.get("dg_sound_enabled", False) and os.path.isfile(ALERT_SOUND_FILE):
-                if browser_alert_active or st.session_state.get("dg_manual_sound_test", False):
-                    with open(ALERT_SOUND_FILE, "rb") as sound_file:
-                        st.audio(
-                            sound_file.read(),
-                            format="audio/wav",
-                            loop=browser_alert_active,
-                            autoplay=True,
-                        )
-                else:
-                    st.caption("Sound alerts are enabled and waiting for a warning.")
-            elif not st.session_state.get("dg_sound_enabled", False):
-                st.info("Click **Enable Sound Alerts** before monitoring. Your browser may also require you to press Play once.")
+            # Browser-side persistent audio controls. The audio element is
+            # stored in the parent page so Streamlit reruns do not destroy it.
+            st.markdown("### 🔊 Browser Alert Sound")
 
-            # Keep the manual test flag active until the user clicks
-            # Disable / Stop Sound. This prevents the player disappearing
-            # on the next automatic Streamlit refresh.
+            if os.path.isfile(ALERT_SOUND_FILE):
+                try:
+                    with open(ALERT_SOUND_FILE, "rb") as sound_file:
+                        audio_b64 = base64.b64encode(
+                            sound_file.read()
+                        ).decode("ascii")
+
+                    alert_active_js = "true" if browser_alert_active else "false"
+                    alert_reason_js = browser_alert_reason or "Driver warning detected"
+
+                    audio_html = f"""
+                    <div style="font-family:Arial,sans-serif;padding:8px;
+                                border:1px solid #DCE5DF;border-radius:12px;">
+                      <button id="dgEnableSound" type="button"
+                        style="background:#477C78;color:white;border:0;
+                        border-radius:8px;padding:11px 14px;font-weight:bold;
+                        cursor:pointer;margin-right:6px;">
+                        🔊 Enable Sound Alerts / Test
+                      </button>
+                      <button id="dgStopSound" type="button"
+                        style="background:#64736E;color:white;border:0;
+                        border-radius:8px;padding:11px 14px;cursor:pointer;">
+                        🔇 Stop Sound
+                      </button>
+                      <div id="dgSoundStatus" style="margin-top:9px;font-size:13px;">
+                        Click Enable Sound Alerts once to allow browser audio.
+                      </div>
+                    </div>
+                    <script>
+                    (() => {{
+                      const status = document.getElementById("dgSoundStatus");
+                      const enableButton = document.getElementById("dgEnableSound");
+                      const stopButton = document.getElementById("dgStopSound");
+                      const alertActive = {alert_active_js};
+                      const alertReason = {alert_reason_js!r};
+                      const audioSource = "data:audio/wav;base64,{audio_b64}";
+                      let audio;
+                      let parentWindow;
+                      try {{
+                        parentWindow = window.parent;
+                        const parentDocument = parentWindow.document;
+                        audio = parentDocument.getElementById("driveguardPersistentAudio");
+                        if (!audio) {{
+                          audio = parentDocument.createElement("audio");
+                          audio.id = "driveguardPersistentAudio";
+                          audio.preload = "auto";
+                          audio.src = audioSource;
+                          audio.style.display = "none";
+                          parentDocument.body.appendChild(audio);
+                        }}
+                      }} catch (error) {{
+                        status.textContent = "Could not initialize browser audio. Open the app directly in Chrome.";
+                        return;
+                      }}
+
+                      enableButton.addEventListener("click", async () => {{
+                        parentWindow.__driveguardSoundEnabled = true;
+                        audio.loop = alertActive;
+                        try {{
+                          audio.currentTime = 0;
+                          await audio.play();
+                          status.textContent = alertActive
+                            ? "Alert sound playing: " + alertReason
+                            : "Sound test started. Alerts are enabled.";
+                        }} catch (error) {{
+                          status.textContent = "Browser blocked audio. Check Chrome site sound permissions and click Enable again.";
+                        }}
+                      }});
+
+                      stopButton.addEventListener("click", () => {{
+                        parentWindow.__driveguardSoundEnabled = false;
+                        audio.pause();
+                        audio.currentTime = 0;
+                        status.textContent = "Sound stopped and disabled.";
+                      }});
+
+                      const enabled = Boolean(parentWindow.__driveguardSoundEnabled);
+                      const wasAlertActive = Boolean(parentWindow.__driveguardAlertWasActive);
+                      if (alertActive) {{
+                        status.textContent = "DRIVER WARNING: " + alertReason;
+                        if (enabled) {{
+                          audio.loop = true;
+                          if (audio.paused) {{
+                            audio.play().catch(() => {{
+                              status.textContent += " — click Enable Sound Alerts to permit playback.";
+                            }});
+                          }}
+                        }} else {{
+                          status.textContent += " — click Enable Sound Alerts to hear the warning.";
+                        }}
+                      }} else if (wasAlertActive) {{
+                        audio.pause();
+                        audio.currentTime = 0;
+                        status.textContent = "Warning ended. Sound alerts are waiting.";
+                      }} else if (enabled && audio.paused) {{
+                        status.textContent = "Sound alerts enabled and waiting for a warning.";
+                      }}
+                      parentWindow.__driveguardAlertWasActive = alertActive;
+                    }})();
+                    </script>
+                    """
+                    components.html(audio_html, height=105, scrolling=False)
+
+                except Exception as audio_error:
+                    st.error(f"Could not load alert.wav: {audio_error}")
+            else:
+                st.error("alert.wav is missing. Place it in the same folder as app.py.")
 
             st.caption(
                 "Monitoring checks for prolonged eye closure, repeated "

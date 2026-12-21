@@ -1575,7 +1575,7 @@ elif page == "Driver Monitoring":
 
             # Poll the WebRTC processor so Streamlit can reflect alert state
             # in the browser UI. This does not restart the camera component.
-            st_autorefresh(interval=1000, key="driveguard-alert-state-poll")
+            st_autorefresh(interval=3000, key="driveguard-alert-state-poll")
 
             webrtc_ctx = webrtc_streamer(
                 key="driveguard-main-dashboard-camera",
@@ -1625,9 +1625,9 @@ elif page == "Driver Monitoring":
             elif not st.session_state.get("dg_sound_enabled", False):
                 st.info("Click **Enable Sound Alerts** before monitoring. Your browser may also require you to press Play once.")
 
-            # Clear one-shot test after the test player has been rendered.
-            if st.session_state.get("dg_manual_sound_test", False) and not browser_alert_active:
-                st.session_state["dg_manual_sound_test"] = False
+            # Keep the manual test flag active until the user clicks
+            # Disable / Stop Sound. This prevents the player disappearing
+            # on the next automatic Streamlit refresh.
 
             st.caption(
                 "Monitoring checks for prolonged eye closure, repeated "
